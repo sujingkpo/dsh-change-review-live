@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "rules": {
+    "allow": [
+      {
+        "id": "2892f048-6933-4bd9-860f-cd38eca3f722",
+        "scope": "project",
+        "list": "allow",
+        "tool": "pwsh",
+        "match": {
+          "kind": "command_prefix",
+          "value": "& \"D:\\scoop\\apps\\googlechrome\\current\\chrome.exe\" --headless=new"
+        },
+        "label": "Chrome 无头截图",
+        "source": "user",
+        "createdAt": "2026-09-18T09:41:19.324Z",
+        "note": "用户在时间线上手填的匹配条件"
+      }
+    ],
+    "deny": []
+  },
+  "counters": {},
+  "thresholds": {}
+}

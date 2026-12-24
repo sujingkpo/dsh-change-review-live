@@ -4,7 +4,7 @@
 > **This project is a fork of [cirelir/dsh-change-review](https://github.com/cirelir/dsh-change-review)**, substantially reworked on top of it (right-sidebar diff tabs, a live review list, a rename).
 > The original author's copyright and the MIT license are retained — see [LICENSE](LICENSE).
 
-**dsh-change-review-live** is a **live change-review** plugin for DeepSeek Harness (DSH): it tracks every `write` / `edit` tool call in your session and renders the changes as line-level diffs in real time — the change list lives above the composer, the diff itself opens in its own tab in the right sidebar, and every change can be reverted per-operation or for the whole file. Session-isolated, subagent-aggregated, pushed live over SSE, with fully customizable colors.
+**dsh-change-review-live** is a **live change-review** plugin for DeepSeek Harness (DSH): it tracks every `write` / `edit` / `apply_patch` tool call in your session and renders the changes as line-level diffs in real time — the change list lives above the composer, the diff itself opens in its own tab in the right sidebar, and every change can be reverted per-operation or for the whole file. Session-isolated, subagent-aggregated, pushed live over SSE, with fully customizable colors.
 
 > One package carries both the Host logic and the browser UI (`dsh.bundle` + `dsh.client` manifests).
 
@@ -14,7 +14,7 @@
 
 | Feature | Description |
 | --- | --- |
-| Auto tracking | Listens to `write` / `edit` tool calls and records the before/after content, the timestamp and the turn each change belongs to |
+| Auto tracking | Listens to `write` / `edit` / `apply_patch` tool calls and records the before/after content, the timestamp and the turn each change belongs to (one `apply_patch` call may change several files: each file gets its own record) |
 | Line-level diff | LCS diff: added (green) / removed (red) / context (gray) lines with both-side line numbers; long unchanged stretches collapse into an `⋯ N lines skipped (unchanged)` row |
 | Review list | A persistent panel above the composer: status chip + path + turn badge + that turn's question + `+N/−N` + time. Click the header to collapse/expand; once expanded, drag to resize (the height is remembered per session on the Host) |
 | Sidebar diff tab | A sidebar tab type registered by this plugin: the chip reads `filename (diff)` with a red/green diff icon, the body shows the file's full diff and its revert actions |
@@ -24,7 +24,7 @@
 | Context menu | On a diff line: copy `path#line` (copying a line range when several lines are selected) |
 | File status | `added` / `modified` / `deleted` chips. Deleted means the file is not on disk right now (a file created and then deleted also shows as deleted): the name is struck through and **Open file** is disabled, while the diff stays reviewable and revertible |
 | Color customization | Under **Settings → 实时审查**: 12 colors, each with an opacity slider (rgba), applied instantly and saved automatically; light/dark presets and a restore-defaults button included |
-| Session isolation / subagent aggregation | Each session sees only its own changes; subagent changes are aggregated up the owner chain to the root parent session |
+| Session isolation / subagent aggregation | Each session sees only its own changes; subagent changes are aggregated up the session-header `parentSession` chain (`origin: "subagent"` only) to the root parent session |
 | Live updates | The Host broadcasts over SSE, so the list and the diff tab refresh as files change, with polling as a fallback |
 | dsh-ops compatible | Also claims `dsh-ops`'s `ops_write_file` / `ops_edit_file` (exact before/after) and `ops_bash` (before/after file snapshots, honouring `workdir`) |
 | History cleanup | Bottom of **Settings → 实时审查**: disk usage and age buckets, purge old records by "keep days / keep latest N sessions", with an optional scheduled run (off by default) and a manual purge |
@@ -84,20 +84,20 @@ dsh plugin --profile web add github:sujingkpo/dsh-change-review-live
 
 ## 🧠 Behavior Notes
 
-- **Scope**: every `write` / `edit` call in the current process, bucketed per session; subagent changes are aggregated up the owner chain to the root parent session
+- **Scope**: every `write` / `edit` / `apply_patch` call in the current process, bucketed per session; subagent changes are aggregated up the session-header `parentSession` chain (`origin: "subagent"` only) to the root parent session
 - **Real time**: the Host broadcasts over SSE (`/diff-review/events`); the client only processes events for the current session, with polling as a fallback
 - **Persistence**:
   - Review records: `$DSH_HOME/diff-review/<sessionId>.json` (falling back to `~/.dsh` when `DSH_HOME` is unset), debounced auto-save plus a synchronous flush on exit, restored automatically after a restart — delete that directory to wipe the history
   - UI preferences: the panel height per session under `$DSH_HOME/diff-review/ui/<sessionId>.json`
   - Cleanup settings: `$DSH_HOME/diff-review/cleanup.json` (defaults `{ enabled:false, intervalHours:6, keepDays:30, keepLatest:5, includePrefs:true, protectCurrent:true }`)
   - Colors: browser localStorage (`dsh.diff-review.colors`)
-- **Where records come from**: built-in `write` / `edit` report their before/after content directly; `dsh-ops`'s `ops_write_file` / `ops_edit_file` only return `revision` / `bytes` / `lineCount`, so the plugin snapshots the file before the call and reads it again afterwards, tagging the record with `via`; `pwsh` / `bash` / `run_code` / `ops_bash` used to be diffed from file snapshots taken around the command (`ops_bash` switches the snapshot directory to `workdir`) — **that fallback is disabled as of 2026-11-09** (`SHELL_SNAPSHOT_ENABLED = false` in the source): with several sessions sharing one workspace it attributed another session's writes to the running session; only the four exact write tools above are recorded now
+- **Where records come from**: built-in `write` / `edit` report their before/after content directly, and so does `apply_patch` (its result carries `operations[].changes[]` with each file's absolute path plus full before/after text, so one multi-file patch becomes one record per file, deletions included); `dsh-ops`'s `ops_write_file` / `ops_edit_file` only return `revision` / `bytes` / `lineCount`, so the plugin snapshots the file before the call and reads it again afterwards, tagging the record with `via`; `pwsh` / `bash` / `run_code` / `ops_bash` used to be diffed from file snapshots taken around the command (`ops_bash` switches the snapshot directory to `workdir`) — **that fallback is disabled as of 2026-11-09** (`SHELL_SNAPSHOT_ENABLED = false` in the source): with several sessions sharing one workspace it attributed another session's writes to the running session; only the four exact write tools above are recorded now
 - **Status rules**: `added` = the file's first operation had no prior content (created in this session); `deleted` = the file is not on disk right now (delete commands are never parsed); everything else is `modified`
 - **Turn attribution**: each operation is tagged with the turn it happened in by scanning the session log's `turn/start` events; records written before that tagging existed are back-filled from the timeline
 - **How revert works**: every operation stores the full before/after snapshot reported by the write/edit tool. Reverting the newest operation restores that snapshot exactly; reverting a middle one performs a three-way line merge that keeps later non-overlapping changes and refuses on overlap
 - **Capacity guards**: at most 100 operations per file; up to 1500 lines per diff side; a 2000-line-per-side limit on the three-way merge; display fragments capped at 350,000 characters; files larger than 5,000,000 characters get no snapshot (that record degrades to a fragment diff and cannot be reverted)
 - **Where changes take effect**: Host-side changes (`lib/index.js`) need a DSH restart; browser-side changes (`lib/client.js`) only need a page refresh
-- **DSH version**: `package.json` declares `engines.dsh = ">=0.2.2-rc.1 <0.2.3-0"`; without `engines` an older build of this plugin imposed no version constraint at all
+- **DSH version**: `package.json` declares `engines.dsh = "^0.4.0-alpha.1"` (DSH 0.4 line, starting at 0.4.0-alpha.1; 0.3.x and earlier are no longer declared supported); without `engines` an older build of this plugin imposed no version constraint at all
 
 ## 🗂 Architecture
 

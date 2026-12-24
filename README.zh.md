@@ -4,7 +4,7 @@
 > **本项目 fork 自 [cirelir/dsh-change-review](https://github.com/cirelir/dsh-change-review)**，并在其基础上持续改造（右侧栏 diff 标签页、实时审查列表、更名等）。
 > 原作者版权与 MIT 许可保留：[LICENSE](LICENSE) 的 Copyright (c) 2026 cirelir 不变。
 
-DeepSeek Harness（DSH）**实时审查**插件（`dsh-change-review-live`）：实时追踪会话内的 `write` / `edit` 工具调用，把改动以行级 diff 呈现——改动列表常驻输入框上方，diff 正文在右侧栏的独立标签页里查看，可逐项或整文件撤回，颜色可自定义；会话隔离、子代理聚合、SSE 推送。
+DeepSeek Harness（DSH）**实时审查**插件（`dsh-change-review-live`）：实时追踪会话内的 `write` / `edit` / `apply_patch` 工具调用，把改动以行级 diff 呈现——改动列表常驻输入框上方，diff 正文在右侧栏的独立标签页里查看，可逐项或整文件撤回，颜色可自定义；会话隔离、子代理聚合、SSE 推送。
 
 > 一个包同时承载 Host 逻辑与浏览器 UI（`dsh.bundle` + `dsh.client` 双 manifest）。
 
@@ -14,7 +14,7 @@ DeepSeek Harness（DSH）**实时审查**插件（`dsh-change-review-live`）：
 
 | 功能 | 说明 |
 | --- | --- |
-| 自动追踪 | 监听 `write` / `edit` 工具调用，记录修改前后内容、时间与所属轮次 |
+| 自动追踪 | 监听 `write` / `edit` / `apply_patch` 工具调用，记录修改前后内容、时间与所属轮次（一次 `apply_patch` 可改多个文件，每个文件各记一条） |
 | 行级 diff | LCS 行级对比：新增（绿）/ 删除（红）/ 上下文（灰），带新旧两侧行号；无变化的长段折叠为「⋯ 省略 N 行（无修改）」 |
 | 审查列表 | 输入框上方的常驻面板：状态胶囊 + 路径 + 所在轮次 + 该轮问题 + `+N/−N` + 时间；点标题栏折叠/展开，展开后可拖拽调整高度（高度按会话记录在 Host 端） |
 | 右侧栏 diff 标签页 | 本插件自注册的侧栏标签类型：标题为「文件名 (diff)」并带红/绿 diff 图标，正文是该文件的完整 diff 与撤回操作 |
@@ -24,7 +24,7 @@ DeepSeek Harness（DSH）**实时审查**插件（`dsh-change-review-live`）：
 | 右键菜单 | diff 行右键：复制「文件地址#行号」（选中多行时复制行号范围） |
 | 文件状态 | `新增` / `修改` / `删除` 胶囊；删除 = 该文件当前不在磁盘上（新建后又删掉也算删除），文件名加删除线并禁用「打开文件」，但 diff 仍可查看与撤回 |
 | 颜色自定义 | `设置 → 实时审查`：12 项颜色，每项带透明度滑块（rgba），改动即时生效并自动保存；含浅色 / 深色预设与「恢复默认（随外观）」 |
-| 会话隔离 / 子代理聚合 | 每个会话只展示自己的修改；子代理的修改沿 owner 链聚合到根父会话 |
+| 会话隔离 / 子代理聚合 | 每个会话只展示自己的修改；子代理的修改沿会话头 `parentSession` 链（仅 `origin: "subagent"`）聚合到根父会话 |
 | 实时刷新 | Host 记录后经 SSE 推送，列表与 diff 面板随改动实时刷新，另有轮询兜底 |
 | 兼容 dsh-ops | 同时认领 `dsh-ops` 的 `ops_write_file` / `ops_edit_file`（精确记录 before/after）与 `ops_bash`（命令前后快照做差，含 `workdir`） |
 | 历史数据清理 | `设置 → 实时审查` 底部：磁盘用量与年龄分布、按「保留天数 / 保留最近 N 个会话」清理旧记录，支持定时清理（默认关闭）与手动立即清理 |
@@ -84,20 +84,20 @@ dsh plugin --profile web add github:sujingkpo/dsh-change-review-live
 
 ## 🧠 行为说明
 
-- **追踪范围**：本进程内所有会话的 `write` / `edit` 调用，按会话分桶；子代理的改动沿 owner 链聚合到根父会话
+- **追踪范围**：本进程内所有会话的 `write` / `edit` 调用，按会话分桶；子代理的改动沿会话头 `parentSession` 链（仅 `origin: "subagent"`）聚合到根父会话
 - **实时性**：Host 记录后广播 SSE（`/diff-review/events`），客户端只处理当前会话的事件；另有轮询兜底
 - **持久化**：
   - 修改记录：`$DSH_HOME/diff-review/<sessionId>.json`（未设 `DSH_HOME` 时回退 `~/.dsh`），防抖自动保存、退出时同步落盘，重启后自动恢复；删除该目录即清空历史
   - UI 偏好：面板高度按会话存 `$DSH_HOME/diff-review/ui/<sessionId>.json`
   - 清理配置：`$DSH_HOME/diff-review/cleanup.json`（缺省 `{ enabled:false, intervalHours:6, keepDays:30, keepLatest:5, includePrefs:true, protectCurrent:true }`）
   - 颜色：浏览器 localStorage（`dsh.diff-review.colors`）
-- **记录来源**：内置 `write` / `edit` 直接取工具载荷里的前后内容；`dsh-ops` 的 `ops_write_file` / `ops_edit_file` 因为载荷只有 `revision`/`bytes`/`lineCount`，改为「执行前读盘存基线 + 执行后读盘」取得两侧内容，并在记录上标注 `via`；`pwsh` / `bash` / `run_code` / `ops_bash` 原本走命令前后文件快照做差（`ops_bash` 会按 `workdir` 切换快照目录）——**该兜底已于 2026-11-09 关闭**（源码里 `SHELL_SNAPSHOT_ENABLED = false`）：同一工作区多会话并发时，它会把别的会话的写入误记到本会话；现在只记录上述四个写工具的精确路径
+- **记录来源**：内置 `write` / `edit` 直接取工具载荷里的前后内容，`apply_patch` 同样有（载荷的 `operations[].changes[]` 带每个文件的绝对路径与整份 before/after，所以一次多文件补丁按文件各记一条，删除也记）；`dsh-ops` 的 `ops_write_file` / `ops_edit_file` 因为载荷只有 `revision`/`bytes`/`lineCount`，改为「执行前读盘存基线 + 执行后读盘」取得两侧内容，并在记录上标注 `via`；`pwsh` / `bash` / `run_code` / `ops_bash` 原本走命令前后文件快照做差（`ops_bash` 会按 `workdir` 切换快照目录）——**该兜底已于 2026-11-09 关闭**（源码里 `SHELL_SNAPSHOT_ENABLED = false`）：同一工作区多会话并发时，它会把别的会话的写入误记到本会话；现在只记录上述四个写工具的精确路径
 - **文件状态判定**：新增 = 该文件的首个操作没有「修改前内容」（会话中新建）；删除 = 该文件当前不在磁盘上（不解析删除命令）；其余为修改
 - **轮次归属**：写记录时扫描会话日志的 `turn/start` 给每项操作打轮次；升级前落盘、没有轮次的旧记录按时间线回填
 - **撤回原理**：每项操作记录 write / edit 返回的完整前后快照。撤回最后一项 = 精确还原快照；撤回中间一项 = 三路行合并（保留其后无冲突的修改），重叠即拒绝并提示
 - **容量保护**：单文件最多 100 次操作；单侧 diff 最多 1500 行；三路合并单侧上限 2000 行；展示用片段最多 350,000 字符；超过 5,000,000 字符的超大文件不存快照（该记录退化为片段 diff 且不可撤回）
 - **生效范围**：Host 端（`lib/index.js`）改动需重启 DSH；浏览器端（`lib/client.js`）改动刷新页面即可
-- **DSH 版本要求**：`package.json` 声明 `engines.dsh = ">=0.2.2-rc.1 <0.2.3-0"`；不带 `engines` 的旧版插件对 DSH 版本没有任何约束
+- **DSH 版本要求**：`package.json` 声明 `engines.dsh = "^0.4.0-alpha.1"`（DSH 0.4 线，自 0.4.0-alpha.1 起；0.3.x 及更早版本不再声明支持）；不带 `engines` 的旧版插件对 DSH 版本没有任何约束
 
 ## 🗂 架构
 
